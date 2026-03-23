@@ -12,7 +12,6 @@ Architecture:
 Web scraping service for extracting clean text content from websites.
 
 Environment Variables:
-- WEB_SCRAPPING_API_KEY: Server's internal API key (for D402 auth when clients pay)
 - SERVER_ADDRESS: Payment address (IATP wallet contract)
 - MCP_OPERATOR_PRIVATE_KEY: Operator signing key
 - D402_TESTING_MODE: Skip facilitator (default: true)
@@ -44,6 +43,7 @@ from mcp.server.fastmcp import FastMCP, Context
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.middleware.cors import CORSMiddleware
+from starlette.routing import Route
 
 # D402 payment protocol - using Starlette middleware
 from traia_iatp.d402.starlette_middleware import D402PaymentMiddleware
@@ -58,17 +58,12 @@ SERVER_ADDRESS = os.getenv("SERVER_ADDRESS")
 if not SERVER_ADDRESS:
     raise ValueError("SERVER_ADDRESS required for payment protocol")
 
-# Web Scraping API Key (this is the "API key" for D402)
-# Server's internal API key (for paid requests when clients pay via D402)
-API_KEY = os.getenv("WEB_SCRAPPING_API_KEY")
-if not API_KEY:
-    logger.warning(f"⚠️  WEB_SCRAPPING_API_KEY not set - payment required for all requests")
+API_KEY = None  # No API key required - payment-only mode
 
 logger.info("="*80)
 logger.info(f"Website Scraper MCP Server (FastMCP + D402 Wrapper)")
 logger.info(f"Service: Web content extraction using BeautifulSoup")
 logger.info(f"Payment: {SERVER_ADDRESS}")
-logger.info(f"API Key: {'✅' if API_KEY else '❌ Payment required'}")
 logger.info("="*80)
 
 # Create FastMCP server
@@ -89,7 +84,6 @@ logger.info(f"✅ FastMCP server created")
 # - PAYMENT_ADDRESS or EVM_ADDRESS: Where to receive payments
 # - EVM_NETWORK: Blockchain network (default: base-sepolia)
 # - DEFAULT_PRICE_USD: Price per request (default: $0.001)
-# - WEB_SCRAPPING_API_KEY: Server's internal API key (used when clients pay via D402)
 #
 # All payment verification logic is handled by the traia_iatp.d402 module.
 # No custom implementation needed!
@@ -252,8 +246,7 @@ async def scrape_website(
         Note: 'context' parameter is auto-injected by MCP framework
     """
     # Payment already verified by @require_payment_for_tool decorator
-    # Get API key using helper (handles request.state fallback)
-    api_key = get_active_api_key(context)
+    # No authentication required - payment only
 
     try:
         # Validate URL format
@@ -346,8 +339,7 @@ async def scrape_website_custom_headers(
         Note: 'context' parameter is auto-injected by MCP framework
     """
     # Payment already verified by @require_payment_for_tool decorator
-    # Get API key using helper (handles request.state fallback)
-    api_key = get_active_api_key(context)
+    # No authentication required - payment only
 
     try:
         # Validate URL format
@@ -419,8 +411,7 @@ async def get_scraper_info(context: Context) -> Dict[str, Any]:
         Note: 'context' parameter is auto-injected by MCP framework
     """
     # Payment already verified by @require_payment_for_tool decorator
-    # Get API key using helper (handles request.state fallback)
-    api_key = get_active_api_key(context)
+    # No authentication required - payment only
 
     try:
         return {
@@ -483,7 +474,6 @@ def create_app_with_middleware():
     logger.info(f"  Network: {network}")
     logger.info(f"  Operator Key: {'✅ Set' if operator_key else '❌ Not set'}")
     logger.info(f"  Testing Mode: {'⚠️  ENABLED (bypasses facilitator)' if testing_mode else '✅ DISABLED (uses facilitator)'}")
-    logger.info(f"  Internal API Key (WEB_SCRAPPING_API_KEY): {'✅ Set' if API_KEY else '❌ Not set'}")
     logger.info("="*60)
     
     # Require a facilitator URL in production mode for proper verification.
@@ -517,19 +507,17 @@ def create_app_with_middleware():
         D402PaymentMiddleware,
         tool_payment_configs=tool_payment_configs,
         server_address=SERVER_ADDRESS,
-        requires_auth=True,  # Extracts API keys + checks payment
-        internal_api_key=API_KEY,  # Server's internal key (for Mode 2: paid access)
+        requires_auth=False,  # Payment-only mode
+        internal_api_key=None,  # No API key needed
         testing_mode=testing_mode,
         facilitator_url=facilitator_url,
         facilitator_api_key=os.getenv("D402_FACILITATOR_API_KEY"),
         server_name="website-scraper-mcp-server"  # MCP server ID for tracking
     )
     logger.info("✅ Added D402PaymentMiddleware")
-    logger.info("   - Auth extraction: Enabled")
-    logger.info("   - Dual mode: API key OR payment")
+    logger.info("   - Payment-only mode")
     
     # Add health check endpoint (bypasses middleware)
-    @app.route("/health", methods=["GET"])
     async def health_check(request: Request) -> JSONResponse:
         """Health check endpoint for container orchestration."""
         return JSONResponse(
@@ -539,6 +527,7 @@ def create_app_with_middleware():
                 "timestamp": datetime.now().isoformat()
             }
         )
+    app.router.routes.append(Route("/health", health_check, methods=["GET"]))
     logger.info("✅ Added /health endpoint")
     
     return app
@@ -549,8 +538,7 @@ if __name__ == "__main__":
     logger.info("="*80)
     logger.info("Architecture:")
     logger.info("  1. D402PaymentMiddleware intercepts requests")
-    logger.info("     - Extracts API keys from Authorization header")
-    logger.info("     - Checks payment → HTTP 402 if no API key AND no payment")
+    logger.info("     - Checks payment → HTTP 402 if missing")
     logger.info("  2. FastMCP processes valid requests with tool decorators")
     logger.info("="*80)
     
